@@ -1,0 +1,10 @@
+{
+  "name": "telegram-stars-bot-boilerplate",
+  "version": "0.1.0",
+  "description": "Telegram bot with Telegram Stars payments on Cloudflare Workers + D1",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": { "test": "node test/test.mjs", "deploy": "wrangler deploy" },
+  "license": "MIT",
+  "devDependencies": { "wrangler": "^4" }
+}

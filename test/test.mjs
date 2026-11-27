@@ -1,0 +1,71 @@
+// Local end-to-end test, no Cloudflare account needed: `node test/test.mjs` (Node 22.5+).
+// D1 is emulated with node:sqlite, Telegram API is mocked.
+import { DatabaseSync } from 'node:sqlite';
+import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
+import worker, { isPremium, getUser } from '../src/index.js';
+
+const db = new DatabaseSync(':memory:');
+db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+const norm = (a) => a.map((x) => (typeof x === 'boolean' ? +x : x));
+function stmt(sql, args = []) {
+  return {
+    bind: (...a) => stmt(sql, a),
+    first: async (col) => { const r = db.prepare(sql).get(...norm(args)); return r ? (col ? r[col] : { ...r }) : null; },
+    all: async () => ({ results: db.prepare(sql).all(...norm(args)).map((r) => ({ ...r })) }),
+    run: async () => { const r = db.prepare(sql).run(...norm(args)); return { meta: { changes: Number(r.changes) } }; },
+  };
+}
+const DB = { prepare: (sql) => stmt(sql), batch: async (s) => { for (const x of s) await x.run(); } };
+
+const sent = [];
+globalThis.fetch = async (url, opt) => {
+  const m = String(url).split('/').pop();
+  sent.push({ m, ...JSON.parse(opt.body) });
+  return new Response(JSON.stringify({ ok: true, result: true }));
+};
+
+const env = { DB, BOT_TOKEN: 'x', WEBHOOK_SECRET: 's', PRICE_STARS: '100', PREMIUM_DAYS: '30', ADMIN_ID: '1' };
+const post = (u, secret = 's') => worker.fetch(new Request('https://bot.test/webhook', {
+  method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': secret }, body: JSON.stringify(u) }), env);
+const msg = (text, id = 2) => ({ message: { from: { id, username: 'u' + id }, chat: { id }, text } });
+const last = () => sent[sent.length - 1];
+
+// webhook secret check
+assert.equal((await post(msg('/start'), 'wrong')).status, 403);
+
+// /buy -> invoice in XTR
+await post(msg('/buy'));
+assert.equal(last().m, 'sendInvoice');
+assert.equal(last().currency, 'XTR');
+assert.equal(last().prices[0].amount, 100);
+
+// pre-checkout: valid and invalid payloads
+await post({ pre_checkout_query: { id: 'q1', invoice_payload: 'premium:30', currency: 'XTR' } });
+assert.equal(last().ok, true);
+await post({ pre_checkout_query: { id: 'q2', invoice_payload: 'hack', currency: 'XTR' } });
+assert.equal(last().ok, false);
+
+// successful payment -> premium; duplicate update is ignored
+const pay = { message: { from: { id: 2 }, chat: { id: 2 }, successful_payment: {
+  telegram_payment_charge_id: 'ch1', total_amount: 100, invoice_payload: 'premium:30', currency: 'XTR' } } };
+await post(pay);
+let u = await getUser(env, 2);
+assert.ok(isPremium(u));
+const until = u.premium_until;
+await post(pay);
+assert.equal((await getUser(env, 2)).premium_until, until, 'duplicate payment must not extend premium');
+
+// /status
+await post(msg('/status'));
+assert.match(last().text, /Premium until/);
+
+// refund: non-admin ignored, admin works
+const before = sent.length;
+await post(msg('/refund ch1', 3));
+assert.equal(sent.length, before);
+await post(msg('/refund ch1', 1));
+assert.equal(sent[sent.length - 2].m, 'refundStarPayment');
+assert.ok(!isPremium(await getUser(env, 2)));
+
+console.log('all tests passed');
