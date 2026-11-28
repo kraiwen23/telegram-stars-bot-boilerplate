@@ -14,6 +14,7 @@ built on this exact core (try `/buy` to see the Stars invoice flow).
 - `/buy` → Stars invoice (`currency: XTR`, empty `provider_token`)
 - `pre_checkout_query` validation (answered well within the 10 s limit)
 - `successful_payment` → premium period stored in D1, **idempotent** (INSERT-first + `meta.changes` check, so even concurrent duplicate updates don't double-credit)
+- Webhook answers `200` immediately and finishes work in `ctx.waitUntil` — fewer Telegram retries
 - Buying again **extends** the current premium instead of resetting it
 - Admin `/refund <charge_id>` via `refundStarPayment` (takes back only the refunded days; a second refund of the same charge is refused)
 - `/paysupport` command — required by Telegram's terms for bots selling digital goods
