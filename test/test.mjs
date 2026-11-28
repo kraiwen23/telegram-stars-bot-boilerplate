@@ -78,4 +78,37 @@ assert.equal(last().text, 'Already refunded.');
 await post(msg('/refund ch1', 1));
 assert.ok(!isPremium(await getUser(env, 2)));
 
+// native subscription: /subscribe -> invoice link with 30-day period
+globalThis.fetch = async (url, opt) => {
+  const m = String(url).split('/').pop();
+  sent.push({ m, ...JSON.parse(opt.body) });
+  return new Response(JSON.stringify({ ok: true, result: m === 'createInvoiceLink' ? 'https://t.me/$inv' : true }));
+};
+await post(msg('/subscribe', 5));
+assert.equal(sent[sent.length - 2].m, 'createInvoiceLink');
+assert.equal(sent[sent.length - 2].subscription_period, 2592000);
+assert.equal(last().reply_markup.inline_keyboard[0][0].url, 'https://t.me/$inv');
+await post({ pre_checkout_query: { id: 'q3', invoice_payload: 'sub:30', currency: 'XTR' } });
+assert.equal(last().ok, true);
+// /cancel without a subscription
+await post(msg('/cancel', 5));
+assert.match(last().text, /no active subscription/);
+const t0 = Math.floor(Date.now() / 1000);
+const sub = (ch, exp, rec) => ({ message: { from: { id: 5 }, chat: { id: 5 }, successful_payment: {
+  telegram_payment_charge_id: ch, total_amount: 100, invoice_payload: 'sub:30', currency: 'XTR',
+  subscription_expiration_date: exp, is_recurring: rec, is_first_recurring: !rec } } });
+await post(sub('s1', t0 + 30 * 86400, false));
+assert.equal((await getUser(env, 5)).premium_until, t0 + 30 * 86400);
+await post(sub('s1', t0 + 30 * 86400, false)); // duplicate
+await post(sub('s2', t0 + 60 * 86400, true));  // renewal sets, not adds
+let u5 = await getUser(env, 5);
+assert.equal(u5.premium_until, t0 + 60 * 86400);
+assert.equal(u5.sub_charge_id, 's2');
+assert.match(last().text, /renewed/);
+await post(msg('/cancel', 5));
+assert.equal(sent[sent.length - 2].m, 'editUserStarSubscription');
+assert.equal(sent[sent.length - 2].is_canceled, true);
+assert.equal(sent[sent.length - 2].telegram_payment_charge_id, 's2');
+assert.ok(isPremium(await getUser(env, 5)), 'cancel keeps the paid period');
+
 console.log('all tests passed');
