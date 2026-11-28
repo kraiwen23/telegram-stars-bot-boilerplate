@@ -130,12 +130,15 @@ export async function handleUpdate(env, u, onCmd = onCommand) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (req.method === 'POST' && url.pathname === '/webhook') {
       if (req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) return new Response('forbidden', { status: 403 });
       const u = await req.json();
-      try { await handleUpdate(env, u); } catch (e) { console.error(e.stack || e); }
+      const work = handleUpdate(env, u).catch((e) => console.error(e.stack || e));
+      // Answer 200 right away and finish in the background: slow replies make Telegram
+      // re-send the same update (handlers are idempotent anyway, but fewer retries = less noise).
+      if (ctx && ctx.waitUntil) ctx.waitUntil(work); else await work;
       return new Response('ok'); // always 200 so Telegram doesn't retry forever
     }
     if (url.pathname === '/setup') {
