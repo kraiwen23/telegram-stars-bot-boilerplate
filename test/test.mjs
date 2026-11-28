@@ -49,12 +49,18 @@ assert.equal(last().ok, false);
 // successful payment -> premium; duplicate update is ignored
 const pay = { message: { from: { id: 2 }, chat: { id: 2 }, successful_payment: {
   telegram_payment_charge_id: 'ch1', total_amount: 100, invoice_payload: 'premium:30', currency: 'XTR' } } };
-await post(pay);
+await Promise.all([post(pay), post(pay)]); // same update delivered twice concurrently
 let u = await getUser(env, 2);
 assert.ok(isPremium(u));
 const until = u.premium_until;
 await post(pay);
 assert.equal((await getUser(env, 2)).premium_until, until, 'duplicate payment must not extend premium');
+assert.ok(until - Math.floor(Date.now() / 1000) <= 30 * 86400, 'concurrent duplicate must be credited once');
+
+// early renewal stacks on top of remaining time
+const pay2 = structuredClone(pay); pay2.message.successful_payment.telegram_payment_charge_id = 'ch2';
+await post(pay2);
+assert.equal((await getUser(env, 2)).premium_until, until + 30 * 86400);
 
 // /status
 await post(msg('/status'));
@@ -64,8 +70,12 @@ assert.match(last().text, /Premium until/);
 const before = sent.length;
 await post(msg('/refund ch1', 3));
 assert.equal(sent.length, before);
-await post(msg('/refund ch1', 1));
+await post(msg('/refund ch2', 1));
 assert.equal(sent[sent.length - 2].m, 'refundStarPayment');
+assert.equal((await getUser(env, 2)).premium_until, until, 'refund takes back only the refunded days');
+await post(msg('/refund ch2', 1));
+assert.equal(last().text, 'Already refunded.');
+await post(msg('/refund ch1', 1));
 assert.ok(!isPremium(await getUser(env, 2)));
 
 console.log('all tests passed');
