@@ -1,6 +1,8 @@
 // Telegram Stars bot boilerplate for Cloudflare Workers + D1.
 // Flow: /buy -> sendInvoice (XTR) -> pre_checkout_query -> successful_payment -> grant premium in D1.
-// Env: BOT_TOKEN, WEBHOOK_SECRET (secrets); DB (D1 binding); PRICE_STARS, PREMIUM_DAYS (vars).
+// Native auto-renewing subscription: /subscribe -> createInvoiceLink(subscription_period) -> renewals arrive
+// as successful_payment with is_recurring -> premium_until = subscription_expiration_date; /cancel stops renewal.
+// Env: BOT_TOKEN, WEBHOOK_SECRET (secrets); DB (D1 binding); PRICE_STARS, PREMIUM_DAYS, SUB_PRICE_STARS (vars).
 
 const API = (env, method) => `https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`;
 
@@ -47,9 +49,34 @@ export async function sendInvoice(env, chatId) {
   });
 }
 
+const SUB_PERIOD = 2592000; // Telegram allows only 30-day subscription periods
+
+// Auto-renewing Stars subscription. Subscriptions work only through invoice links, so we send a button.
+export async function sendSubscription(env, chatId) {
+  const price = parseInt(env.SUB_PRICE_STARS || env.PRICE_STARS || '100', 10);
+  const r = await tg(env, 'createInvoiceLink', {
+    title: env.SUB_TITLE || 'Premium subscription',
+    description: env.SUB_DESC || `Premium, renews every 30 days for ${price} Stars. Cancel any time with /cancel.`,
+    payload: 'sub:30',
+    currency: 'XTR',
+    prices: [{ label: 'Premium (monthly)', amount: price }],
+    subscription_period: SUB_PERIOD,
+  });
+  if (!r.ok) return r;
+  return tg(env, 'sendMessage', { chat_id: chatId, text: `Premium subscription: ${price} ⭐ / 30 days, auto-renews.`,
+    reply_markup: { inline_keyboard: [[{ text: `Subscribe for ${price} ⭐`, url: r.result }]] } });
+}
+
+// Stop auto-renewal (premium stays active until the paid period ends). restore=true re-enables it.
+export async function setSubscriptionCanceled(env, user, canceled) {
+  if (!user || !user.sub_charge_id) return { ok: false, description: 'no subscription' };
+  return tg(env, 'editUserStarSubscription', { user_id: user.id,
+    telegram_payment_charge_id: user.sub_charge_id, is_canceled: canceled });
+}
+
 async function onPreCheckout(env, q) {
   // Validate payload/price here. Must answer within 10 seconds.
-  const ok = /^premium:\d+$/.test(q.invoice_payload) && q.currency === 'XTR';
+  const ok = /^(premium|sub):\d+$/.test(q.invoice_payload) && q.currency === 'XTR';
   return tg(env, 'answerPreCheckoutQuery', ok
     ? { pre_checkout_query_id: q.id, ok: true }
     : { pre_checkout_query_id: q.id, ok: false, error_message: 'Invalid order, please try again.' });
@@ -63,6 +90,15 @@ async function onPayment(env, msg) {
   const ins = await env.DB.prepare('INSERT OR IGNORE INTO payments (charge_id, user_id, amount, payload, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(p.telegram_payment_charge_id, msg.from.id, p.total_amount, p.invoice_payload, now()).run();
   if (!ins.meta || ins.meta.changes !== 1) return; // duplicate delivery of the same update
+  if (p.subscription_expiration_date) {
+    // Subscription (first payment or a renewal): Telegram tells us when the paid period ends.
+    await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)), sub_charge_id = ? WHERE id = ?')
+      .bind(p.subscription_expiration_date, p.telegram_payment_charge_id, msg.from.id).run();
+    const d = new Date(p.subscription_expiration_date * 1000).toISOString().slice(0, 10);
+    return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: p.is_recurring
+      ? `Subscription renewed. Premium is active until ${d}.`
+      : `Thank you for subscribing! Premium is active until ${d}. It renews automatically; /cancel to stop.` });
+  }
   // Single atomic UPDATE: early renewals stack on top of the remaining time.
   await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)) + ? WHERE id = ?')
     .bind(now(), days * DAY, msg.from.id).run();
@@ -95,11 +131,21 @@ async function refund(env, msg, chargeId) {
 export async function onCommand(env, msg, cmd, args, user) {
   switch (cmd) {
     case '/start':
-      await tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Hi! /buy — get Premium, /status — your plan, /paysupport — payment help.' });
+      await tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Hi! /buy — get Premium, /subscribe — monthly auto-renewing Premium, /status — your plan, /paysupport — payment help.' });
       return true;
     case '/buy':
       await sendInvoice(env, msg.chat.id);
       return true;
+    case '/subscribe':
+      await sendSubscription(env, msg.chat.id);
+      return true;
+    case '/cancel': {
+      const r = await setSubscriptionCanceled(env, user, true);
+      await tg(env, 'sendMessage', { chat_id: msg.chat.id, text: r.ok
+        ? 'Auto-renewal is off. Premium stays active until the end of the paid period.'
+        : 'You have no active subscription.' });
+      return true;
+    }
     case '/status':
       await tg(env, 'sendMessage', { chat_id: msg.chat.id, text: isPremium(user)
         ? `Premium until ${new Date(user.premium_until * 1000).toISOString().slice(0, 10)}` : 'Free plan. /buy to upgrade.' });
@@ -148,6 +194,7 @@ export default {
         allowed_updates: ['message', 'pre_checkout_query'] });
       await tg(env, 'setMyCommands', { commands: [
         { command: 'start', description: 'Start' }, { command: 'buy', description: 'Get Premium' },
+        { command: 'subscribe', description: 'Monthly subscription' },
         { command: 'status', description: 'Your plan' }, { command: 'paysupport', description: 'Payment support' }] });
       return Response.json(wh);
     }
