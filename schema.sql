@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT,
   lang TEXT,
   premium_until INTEGER DEFAULT 0,
+  sub_charge_id TEXT,  -- latest Stars subscription charge (for /cancel)
   created_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS payments (
