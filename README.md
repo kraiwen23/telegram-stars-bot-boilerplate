@@ -15,6 +15,9 @@ built on this exact core (try `/buy` to see the Stars invoice flow).
 - `pre_checkout_query` validation (answered well within the 10 s limit)
 - `successful_payment` → premium period stored in D1, **idempotent** (INSERT-first + `meta.changes` check, so even concurrent duplicate updates don't double-credit)
 - Webhook answers `200` immediately and finishes work in `ctx.waitUntil` — fewer Telegram retries
+- **Native auto-renewing subscriptions** — `/subscribe` creates a Stars invoice link with `subscription_period` (30 days);
+  renewals arrive as `successful_payment` with `is_recurring` and simply move `premium_until` to `subscription_expiration_date`;
+  `/cancel` turns auto-renewal off via `editUserStarSubscription` (the paid period stays active)
 - Buying again **extends** the current premium instead of resetting it
 - Admin `/refund <charge_id>` via `refundStarPayment` (takes back only the refunded days; a second refund of the same charge is refused)
 - `/paysupport` command — required by Telegram's terms for bots selling digital goods
@@ -49,7 +52,20 @@ curl "https://stars-bot.<your-subdomain>.workers.dev/setup?key=<WEBHOOK_SECRET>"
 | `PREMIUM_TITLE` | `Premium for {days} days` | invoice title |
 | `PREMIUM_DESC` | `Unlocks all premium features.` | invoice description |
 | `PAYSUPPORT_TEXT` | generic text | reply to `/paysupport` |
+| `SUB_PRICE_STARS` | `PRICE_STARS` | monthly price of the auto-renewing subscription |
+| `SUB_TITLE` / `SUB_DESC` | generic text | subscription invoice title / description |
 | `ADMIN_ID` | — | your Telegram user id, enables `/refund` |
+
+## One-time payment vs. subscription
+
+| | `/buy` (one-time) | `/subscribe` (native subscription) |
+|---|---|---|
+| Telegram method | `sendInvoice` | `createInvoiceLink` + `subscription_period: 2592000` |
+| Renewal | user buys again (time stacks) | Telegram charges automatically every 30 days |
+| Period | any (`PREMIUM_DAYS`) | 30 days only (Telegram limit) |
+| Cancel | — | `/cancel` → `editUserStarSubscription(is_canceled: true)` |
+
+Upgrading an existing database: `ALTER TABLE users ADD COLUMN sub_charge_id TEXT;`
 
 ## Building your own bot on top
 
@@ -61,7 +77,7 @@ async function myCommands(env, msg, cmd, args, user) {
     if (!isPremium(user)) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Premium only. /buy' });
     return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Here is your premium content.' });
   }
-  return onCommand(env, msg, cmd, args, user); // keep /buy, /status, /paysupport, /refund
+  return onCommand(env, msg, cmd, args, user); // keep /buy, /subscribe, /cancel, /status, /paysupport, /refund
 }
 ```
 
