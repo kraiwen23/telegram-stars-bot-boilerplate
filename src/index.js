@@ -58,16 +58,15 @@ async function onPreCheckout(env, q) {
 async function onPayment(env, msg) {
   const p = msg.successful_payment;
   const days = parseInt((p.invoice_payload.split(':')[1]) || '30', 10);
-  const seen = await env.DB.prepare('SELECT 1 FROM payments WHERE charge_id = ?').bind(p.telegram_payment_charge_id).first();
-  if (seen) return; // duplicate delivery of the same update
-  const user = await getUser(env, msg.from.id);
-  const base = Math.max(now(), (user && user.premium_until) || 0);
-  const until = base + days * DAY;
-  await env.DB.batch([
-    env.DB.prepare('INSERT OR IGNORE INTO payments (charge_id, user_id, amount, payload, created_at) VALUES (?, ?, ?, ?, ?)')
-      .bind(p.telegram_payment_charge_id, msg.from.id, p.total_amount, p.invoice_payload, now()),
-    env.DB.prepare('UPDATE users SET premium_until = ? WHERE id = ?').bind(until, msg.from.id),
-  ]);
+  // Idempotency: INSERT first and only credit if this request actually inserted the row.
+  // (SELECT-then-INSERT races when Telegram delivers the same update twice concurrently.)
+  const ins = await env.DB.prepare('INSERT OR IGNORE INTO payments (charge_id, user_id, amount, payload, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(p.telegram_payment_charge_id, msg.from.id, p.total_amount, p.invoice_payload, now()).run();
+  if (!ins.meta || ins.meta.changes !== 1) return; // duplicate delivery of the same update
+  // Single atomic UPDATE: early renewals stack on top of the remaining time.
+  await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)) + ? WHERE id = ?')
+    .bind(now(), days * DAY, msg.from.id).run();
+  const until = ((await getUser(env, msg.from.id)) || {}).premium_until || now() + days * DAY;
   return tg(env, 'sendMessage', {
     chat_id: msg.chat.id,
     text: `Thank you! Premium is active until ${new Date(until * 1000).toISOString().slice(0, 10)}.`,
@@ -79,11 +78,14 @@ async function refund(env, msg, chargeId) {
   if (String(msg.from.id) !== String(env.ADMIN_ID)) return;
   const pay = await env.DB.prepare('SELECT * FROM payments WHERE charge_id = ?').bind(chargeId).first();
   if (!pay) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Payment not found.' });
+  if (pay.refunded) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Already refunded.' });
   const r = await tg(env, 'refundStarPayment', { user_id: pay.user_id, telegram_payment_charge_id: chargeId });
   if (r.ok) {
     await env.DB.batch([
       env.DB.prepare('UPDATE payments SET refunded = 1 WHERE charge_id = ?').bind(chargeId),
-      env.DB.prepare('UPDATE users SET premium_until = 0 WHERE id = ?').bind(pay.user_id),
+      // Take back only the days this payment bought (an earlier renewal stays intact).
+      env.DB.prepare('UPDATE users SET premium_until = MAX(0, COALESCE(premium_until, 0) - ?) WHERE id = ?')
+        .bind(parseInt((String(pay.payload || '').split(':')[1]) || '30', 10) * DAY, pay.user_id),
     ]);
   }
   return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: r.ok ? 'Refunded.' : `Refund failed: ${r.description}` });
