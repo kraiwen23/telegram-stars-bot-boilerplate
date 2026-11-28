@@ -7,6 +7,8 @@ One file (`src/index.js`, ~150 lines), zero runtime dependencies.
 
 **Live demo:** [@crypto_price_alerts_777_bot](https://t.me/crypto_price_alerts_777_bot) — a crypto price alert bot
 built on this exact core (try `/buy` to see the Stars invoice flow).
+Also in production: [@fop_nagaduvannia_bot](https://t.me/fop_nagaduvannia_bot) — tax deadline reminders for Ukrainian
+sole proprietors (D1 profiles, daily cron, Stars subscription for accountants).
 
 ## Features
 
