@@ -13,9 +13,9 @@ built on this exact core (try `/buy` to see the Stars invoice flow).
 - Webhook bot on Cloudflare Workers, verified with `X-Telegram-Bot-Api-Secret-Token`
 - `/buy` → Stars invoice (`currency: XTR`, empty `provider_token`)
 - `pre_checkout_query` validation (answered well within the 10 s limit)
-- `successful_payment` → premium period stored in D1, **idempotent** (duplicate updates don't double-credit)
+- `successful_payment` → premium period stored in D1, **idempotent** (INSERT-first + `meta.changes` check, so even concurrent duplicate updates don't double-credit)
 - Buying again **extends** the current premium instead of resetting it
-- Admin `/refund <charge_id>` via `refundStarPayment` (revokes premium)
+- Admin `/refund <charge_id>` via `refundStarPayment` (takes back only the refunded days; a second refund of the same charge is refused)
 - `/paysupport` command — required by Telegram's terms for bots selling digital goods
 - `/setup` endpoint registers the webhook and bot commands in one request
 - Extensible: wrap `handleUpdate(env, update, yourOnCommand)` and fall back to the built-in `onCommand`
@@ -73,7 +73,7 @@ Add a `scheduled()` handler and a cron trigger if you need periodic jobs (the de
 node test/test.mjs     # Node 22.5+ (uses built-in node:sqlite)
 ```
 
-Covers: webhook secret, invoice, pre-checkout accept/reject, payment, duplicate payment, `/status`, admin-only refund.
+Covers: webhook secret, invoice, pre-checkout accept/reject, payment, duplicate payment (incl. concurrent delivery), early renewal, `/status`, admin-only partial and repeated refund.
 
 ## Getting your Stars out
 
