@@ -85,23 +85,32 @@ async function onPreCheckout(env, q) {
 async function onPayment(env, msg) {
   const p = msg.successful_payment;
   const days = parseInt((p.invoice_payload.split(':')[1]) || '30', 10);
-  // Idempotency: INSERT first and only credit if this request actually inserted the row.
-  // (SELECT-then-INSERT races when Telegram delivers the same update twice concurrently.)
-  const ins = await env.DB.prepare('INSERT OR IGNORE INTO payments (charge_id, user_id, amount, payload, created_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(p.telegram_payment_charge_id, msg.from.id, p.total_amount, p.invoice_payload, now()).run();
-  if (!ins.meta || ins.meta.changes !== 1) return; // duplicate delivery of the same update
-  if (p.subscription_expiration_date) {
-    // Subscription (first payment or a renewal): Telegram tells us when the paid period ends.
-    await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)), sub_charge_id = ? WHERE id = ?')
-      .bind(p.subscription_expiration_date, p.telegram_payment_charge_id, msg.from.id).run();
-    const d = new Date(p.subscription_expiration_date * 1000).toISOString().slice(0, 10);
+  // Idempotency + crash safety: ONE env.DB.batch (D1 runs it as a single transaction).
+  // 1) record the charge as not yet credited (a duplicate delivery is ignored by the PRIMARY KEY);
+  // 2) extend premium only while that charge is still uncredited; 3) mark it credited.
+  // If the Worker dies mid-way nothing is committed, so Telegram's retry credits exactly once;
+  // a duplicate (concurrent or later) finds credited = 1 and changes nothing.
+  const id = p.telegram_payment_charge_id, uid = msg.from.id, sub = p.subscription_expiration_date;
+  const gate = ' WHERE id = ? AND EXISTS (SELECT 1 FROM payments WHERE charge_id = ? AND credited = 0)';
+  const res = await env.DB.batch([
+    env.DB.prepare('INSERT OR IGNORE INTO payments (charge_id, user_id, amount, payload, created_at, credited) VALUES (?, ?, ?, ?, ?, 0)')
+      .bind(id, uid, p.total_amount, p.invoice_payload, now()),
+    sub
+      // Subscription (first payment or a renewal): Telegram tells us when the paid period ends.
+      ? env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)), sub_charge_id = ?' + gate)
+        .bind(sub, id, uid, id)
+      // One-off purchase: early renewals stack on top of the remaining time.
+      : env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)) + ?' + gate)
+        .bind(now(), days * DAY, uid, id),
+    env.DB.prepare('UPDATE payments SET credited = 1 WHERE charge_id = ? AND credited = 0').bind(id),
+  ]);
+  if (!res[2] || !res[2].meta || res[2].meta.changes !== 1) return; // duplicate delivery of the same update
+  if (sub) {
+    const d = new Date(sub * 1000).toISOString().slice(0, 10);
     return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: p.is_recurring
       ? `Subscription renewed. Premium is active until ${d}.`
       : `Thank you for subscribing! Premium is active until ${d}. It renews automatically; /cancel to stop.` });
   }
-  // Single atomic UPDATE: early renewals stack on top of the remaining time.
-  await env.DB.prepare('UPDATE users SET premium_until = MAX(?, COALESCE(premium_until, 0)) + ? WHERE id = ?')
-    .bind(now(), days * DAY, msg.from.id).run();
   const until = ((await getUser(env, msg.from.id)) || {}).premium_until || now() + days * DAY;
   return tg(env, 'sendMessage', {
     chat_id: msg.chat.id,
