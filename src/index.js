@@ -126,11 +126,14 @@ async function refund(env, msg, chargeId) {
   if (pay.refunded) return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Already refunded.' });
   const r = await tg(env, 'refundStarPayment', { user_id: pay.user_id, telegram_payment_charge_id: chargeId });
   if (r.ok) {
+    // Same gate as crediting: take the days back only while the charge is not yet marked refunded,
+    // in one batch, so a repeated /refund (or a retry after a crash) can't subtract twice.
     await env.DB.batch([
-      env.DB.prepare('UPDATE payments SET refunded = 1 WHERE charge_id = ?').bind(chargeId),
       // Take back only the days this payment bought (an earlier renewal stays intact).
-      env.DB.prepare('UPDATE users SET premium_until = MAX(0, COALESCE(premium_until, 0) - ?) WHERE id = ?')
-        .bind(parseInt((String(pay.payload || '').split(':')[1]) || '30', 10) * DAY, pay.user_id),
+      env.DB.prepare('UPDATE users SET premium_until = MAX(0, COALESCE(premium_until, 0) - ?) WHERE id = ?'
+        + ' AND EXISTS (SELECT 1 FROM payments WHERE charge_id = ? AND refunded = 0)')
+        .bind(parseInt((String(pay.payload || '').split(':')[1]) || '30', 10) * DAY, pay.user_id, chargeId),
+      env.DB.prepare('UPDATE payments SET refunded = 1 WHERE charge_id = ? AND refunded = 0').bind(chargeId),
     ]);
   }
   return tg(env, 'sendMessage', { chat_id: msg.chat.id, text: r.ok ? 'Refunded.' : `Refund failed: ${r.description}` });
@@ -190,11 +193,18 @@ export default {
     if (req.method === 'POST' && url.pathname === '/webhook') {
       if (req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) return new Response('forbidden', { status: 403 });
       const u = await req.json();
-      const work = handleUpdate(env, u).catch((e) => console.error(e.stack || e));
-      // Answer 200 right away and finish in the background: slow replies make Telegram
-      // re-send the same update (handlers are idempotent anyway, but fewer retries = less noise).
-      if (ctx && ctx.waitUntil) ctx.waitUntil(work); else await work;
-      return new Response('ok'); // always 200 so Telegram doesn't retry forever
+      const work = handleUpdate(env, u);
+      // Money path: credit BEFORE answering. If D1 fails we return 500 and Telegram re-delivers the
+      // update; onPayment is one idempotent batch, so a retry credits exactly once. (In waitUntil a
+      // failure after the 200 would be silent: no retry, and the payment recorded nowhere.)
+      if (u.message && u.message.successful_payment || !(ctx && ctx.waitUntil)) {
+        try { await work; } catch (e) { console.error(e.stack || e); return new Response('retry', { status: 500 }); }
+        return new Response('ok');
+      }
+      // Everything else: answer 200 right away and finish in the background (slow replies make
+      // Telegram re-send the update; a lost /status reply is harmless).
+      ctx.waitUntil(work.catch((e) => console.error(e.stack || e)));
+      return new Response('ok');
     }
     if (url.pathname === '/setup') {
       // One-time: GET /setup?key=WEBHOOK_SECRET registers the webhook and commands.
