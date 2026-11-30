@@ -135,4 +135,16 @@ assert.ok(isPremium(await getUser(env, 7)), 'retry after a crash must credit');
 await post(pay3);
 assert.equal((await getUser(env, 7)).premium_until, u7, 'and only once');
 
+// with ctx.waitUntil (real Workers): a failed credit must NOT be answered 200, or Telegram won't retry
+const ctx = { waitUntil: (p) => p };
+const pay4 = structuredClone(pay); pay4.message.from.id = 8; pay4.message.chat.id = 8;
+pay4.message.successful_payment.telegram_payment_charge_id = 'ch4';
+const postCtx = (u) => worker.fetch(new Request('https://bot.test/webhook', {
+  method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': 's' }, body: JSON.stringify(u) }), env, ctx);
+crash = true;
+assert.equal((await postCtx(pay4)).status, 500, 'failed credit -> 500 so Telegram re-delivers');
+assert.ok(!isPremium(await getUser(env, 8)));
+assert.equal((await postCtx(pay4)).status, 200);
+assert.ok(isPremium(await getUser(env, 8)), 're-delivery credits');
+
 console.log('all tests passed');
