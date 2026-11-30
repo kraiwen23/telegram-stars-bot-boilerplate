@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS payments (
   amount INTEGER NOT NULL,
   payload TEXT,
   refunded INTEGER DEFAULT 0,
+  credited INTEGER DEFAULT 1,  -- 0 only inside the payment batch (see onPayment); old rows count as credited
   created_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id);
