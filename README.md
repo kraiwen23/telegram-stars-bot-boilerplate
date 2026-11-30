@@ -67,7 +67,7 @@ curl "https://stars-bot.<your-subdomain>.workers.dev/setup?key=<WEBHOOK_SECRET>"
 | Period | any (`PREMIUM_DAYS`) | 30 days only (Telegram limit) |
 | Cancel | — | `/cancel` → `editUserStarSubscription(is_canceled: true)` |
 
-Upgrading an existing database: `ALTER TABLE users ADD COLUMN sub_charge_id TEXT;`
+Upgrading an existing database: `ALTER TABLE users ADD COLUMN sub_charge_id TEXT;` and `ALTER TABLE payments ADD COLUMN credited INTEGER DEFAULT 1;`
 
 ## Building your own bot on top
 
