@@ -16,7 +16,19 @@ function stmt(sql, args = []) {
     run: async () => { const r = db.prepare(sql).run(...norm(args)); return { meta: { changes: Number(r.changes) } }; },
   };
 }
-const DB = { prepare: (sql) => stmt(sql), batch: async (s) => { for (const x of s) await x.run(); } };
+let crash = false; // simulate the Worker dying in the middle of a batch
+let queue = Promise.resolve(); // D1 executes batches one at a time, each as a transaction
+const DB = { prepare: (sql) => stmt(sql), batch: (s) => (queue = queue.catch(() => {}).then(async () => {
+  db.exec('BEGIN');
+  try {
+    const out = [];
+    for (const x of s) {
+      if (crash && out.length === 1) { crash = false; throw new Error('worker died'); }
+      out.push(await x.run());
+    }
+    db.exec('COMMIT'); return out;
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+})) };
 
 const sent = [];
 globalThis.fetch = async (url, opt) => {
@@ -110,5 +122,17 @@ assert.equal(sent[sent.length - 2].m, 'editUserStarSubscription');
 assert.equal(sent[sent.length - 2].is_canceled, true);
 assert.equal(sent[sent.length - 2].telegram_payment_charge_id, 's2');
 assert.ok(isPremium(await getUser(env, 5)), 'cancel keeps the paid period');
+
+// crash between recording the charge and crediting it: retry must credit exactly once
+const pay3 = structuredClone(pay); pay3.message.from.id = 7; pay3.message.chat.id = 7;
+pay3.message.successful_payment.telegram_payment_charge_id = 'ch3';
+crash = true;
+await post(pay3).catch(() => {});
+assert.ok(!isPremium(await getUser(env, 7)), 'crashed batch must leave nothing behind');
+await post(pay3); // Telegram retries the update
+const u7 = (await getUser(env, 7)).premium_until;
+assert.ok(isPremium(await getUser(env, 7)), 'retry after a crash must credit');
+await post(pay3);
+assert.equal((await getUser(env, 7)).premium_until, u7, 'and only once');
 
 console.log('all tests passed');
