@@ -100,6 +100,10 @@ Stars accumulate on the bot's balance. Withdraw them to TON via [Fragment](https
 TON wallet (Tonkeeper, TON Space). Telegram holds new Stars for a while before they become withdrawable — check the
 current rules in @BotFather → your bot → Monetization.
 
+How much is that in money? Per Telegram's official price table, users pay about $19.99 per 1,000 Stars and the bot owner
+receives $13.00 per 1,000 Stars. To convert any amount to USD, TON, USDT, INR, NGN and other currencies, see the
+[Telegram Stars to USD calculator](https://cryptodcacalc.com/telegram-stars-to-usd/).
+
 ## Support the project
 
 If this saved you time, a star on GitHub helps. Donations:
